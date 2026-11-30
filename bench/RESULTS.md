@@ -24,11 +24,11 @@ times and take medians.
 ```
 tool              ok       errored  crashed  seconds    MiB out    MiB/s
 --------------------------------------------------------------------------
-aihc-cpp          5734     68       0        1.18       71.4       61.0
-hpp               5575     0        227      46.16      64.6       1.6
-cpphs             5773     0        29       5.03       71.0       14.3
-(read only)       5802     0        0        0.09       71.8       818.7
-(read + String)   5802     0        0        0.71       71.8       101.6
+aihc-cpp          5733     69       0        1.04       71.4       69.3
+hpp               5575     0        227      40.98      64.6       1.8
+cpphs             5773     0        29       4.70       71.0       15.3
+(read only)       5802     0        0        0.10       71.8       732.9
+(read + String)   5802     0        0        0.62       71.8       115.6
 ```
 <!-- AUTO-GENERATED: END stackage-sweep -->
 
