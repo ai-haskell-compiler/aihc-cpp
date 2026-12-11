@@ -4,6 +4,17 @@ All notable changes to `aihc-cpp` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- New module `Aihc.Cpp.Haskell`. It prepares a Haskell module for the
+  preprocessor the way GHC and Cabal do: `prepareSource` removes a byte
+  order mark and literate markup, `macrosFromOptions` makes the GHC macros
+  and the `-D` and `-U` macros from `cpp-options`, and
+  `injectMinVersionMacros` adds the `MIN_VERSION_*` macros. Before, each
+  tool had its own copy of this code.
+
 ## [2.0.0.2] - 2026-11-28
 
 ### Fixed

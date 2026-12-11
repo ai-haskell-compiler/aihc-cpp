@@ -3,14 +3,16 @@
 module Main (main) where
 
 import Aihc.Cpp (Config (..), Diagnostic (..), Result (..), Severity (..), Step (..), defaultConfig, preprocess)
+import Aihc.Cpp.Haskell (ghcMacros, injectMinVersionMacros, macrosFromOptions, minVersionMacroNames, prepareSource)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import qualified Data.Text.Encoding as TE
 import Data.Word (Word8)
 import Test.Progress (CaseMeta (..), Outcome (..), evaluateCase, loadManifest)
 import Test.Tasty (TestTree, defaultMain, testGroup)
-import Test.Tasty.HUnit (Assertion, assertFailure, testCase)
+import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase)
 import qualified Test.Tasty.QuickCheck as QC
 
 main :: IO ()
@@ -23,7 +25,7 @@ main = do
         ( checks
             <> [linePragmaTest, dateTimeTest, functionMacroArgumentTest, functionMacroUnclosedCallTest, definedConditionSpacingTest, stringContinuationTests, tokenPastingTests, ccallLineCommentTest]
             <> [pragmaOnceTest, macroRescanTests, pragmaInsideBlockCommentTests, encodingTests]
-            <> [lineSpanTests]
+            <> [lineSpanTests, haskellSourceTests]
             <> [QC.testProperty "dummy quickcheck property" prop_dummy]
         )
     )
@@ -113,6 +115,44 @@ diagnosticsOf cfg input =
 -- comment must not take the fast path, and one that only looks like it
 -- does not must not miss it: whether a span is code or comment decides
 -- whether macros in it expand, so a disagreement is silent.
+haskellSourceTests :: TestTree
+haskellSourceTests =
+  testGroup
+    "Aihc.Cpp.Haskell"
+    [ testCase "prepareSource removes a byte order mark" $
+        prepareSource "A.hs" "\xEF\xBB\xBFx = 1\n" @?= "x = 1\n",
+      testCase "prepareSource keeps a .hs file as it is" $
+        prepareSource "A.hs" "> x\n" @?= "> x\n",
+      testCase "prepareSource unliterates bird tracks and keeps columns" $
+        prepareSource "A.LHS" "Text\n>\tx = 1\n" @?= "\n \tx = 1\n",
+      testCase "prepareSource unliterates LaTeX code blocks" $
+        prepareSource "A.lhs" "Text\n  \\begin{code}\r\nx = 1\n\\end{code}\n> y\n"
+          @?= "\n\nx = 1\n\n\n",
+      testCase "macrosFromOptions starts from the GHC macros" $
+        macrosFromOptions [] @?= ghcMacros,
+      testCase "macrosFromOptions applies -D and -U in order" $ do
+        let macros = macrosFromOptions ["-DA", "\"-DB=2\"", " -DC= ", "-UA", "-O2", "-D", "-U__GLASGOW_HASKELL__"]
+        M.lookup "A" macros @?= Nothing
+        M.lookup "B" macros @?= Just "2"
+        M.lookup "C" macros @?= Just ""
+        M.lookup "__GLASGOW_HASKELL__" macros @?= Nothing
+        M.lookup "WORD_SIZE_IN_BITS" macros @?= Just "64",
+      testCase "minVersionMacroNames sanitizes package names" $
+        minVersionMacroNames ["base", "text-short"] @?= S.fromList ["MIN_VERSION_base", "MIN_VERSION_text_short"],
+      testCase "injectMinVersionMacros skips names from options and duplicates" $
+        injectMinVersionMacros ["-DMIN_VERSION_base(a,b,c)=0", "-UMIN_VERSION_base"] (S.fromList ["MIN_VERSION_base", "MIN_VERSION_ghc", "MIN_VERSION_text"]) "x\n"
+          @?= C.unlines
+            [ "#define MIN_VERSION_ghc(major1,major2,minor) 1",
+              "#define MIN_VERSION_GLASGOW_HASKELL(ma,mi,pl1,pl2) 1",
+              "#define MIN_VERSION_text(major1,major2,minor) 1",
+              "x"
+            ],
+      testCase "the injected macros are true in #if" $ do
+        let source = injectMinVersionMacros [] (minVersionMacroNames ["base"]) "#if MIN_VERSION_base(4,18,0) && __GLASGOW_HASKELL__ >= 906\nyes\n#endif\n"
+            cfg = defaultConfig {configMacros = macrosFromOptions []}
+        assertBool "the guarded line is kept" ("yes" `BS.isInfixOf` preprocessTo cfg source)
+    ]
+
 lineSpanTests :: TestTree
 lineSpanTests =
   testGroup

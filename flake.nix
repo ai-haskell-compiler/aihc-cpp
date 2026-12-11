@@ -45,7 +45,7 @@
     in {
       package-tests = checked;
       doctest = sourceCheck "aihc-cpp-doctest" [hsPkgs.doctest hsPkgs.ghc] ''
-        doctest -XGHC2021 -isrc src/Aihc/Cpp.hs
+        doctest -XGHC2021 -isrc src/Aihc/Cpp.hs src/Aihc/Cpp/Haskell.hs
       '';
       progress-strict = sourceCheck "aihc-cpp-progress-strict" [ghcEnv] ''
         runghc -package-env - -package=aihc-cpp -itest app/cpp-progress/Main.hs --strict
