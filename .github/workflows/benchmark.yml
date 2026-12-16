@@ -4,7 +4,8 @@ name: Stackage Benchmark
 # request with the results, so a change in what the preprocessor can handle
 # shows up as a reviewable diff rather than going unnoticed.
 #
-# Weekly rather than per-commit: the corpus is a gigabyte of downloads and the
+# Weekly rather than per-commit, and only when main has changed since the last
+# successful run: the corpus is a gigabyte of downloads and the
 # signal being tracked — how many real modules preprocess, and how much output
 # they produce — moves slowly.
 
@@ -25,7 +26,55 @@ env:
   SNAPSHOT: lts-24.58
 
 jobs:
+  # The weekly schedule fires whether or not anything changed, and an unchanged
+  # tree would only reproduce last week's table. Compare against the commit the
+  # last successful run swept and skip when nothing differs but the results
+  # file, which this workflow's own pull requests change. A manual dispatch
+  # always runs.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "manual run; sweeping regardless"
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # A skipped run also succeeds, but only when its commit matched the
+          # one before it, so its head is as good a baseline as a swept one.
+          last="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/benchmark.yml/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty')"
+
+          if [ -z "$last" ] || ! git cat-file -e "${last}^{commit}" 2>/dev/null; then
+            echo "no usable previous run; sweeping"
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          elif git diff --quiet "$last" HEAD -- . ':(exclude)bench/RESULTS.md'; then
+            echo "nothing changed since ${last}; skipping the sweep"
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "changes since ${last}:"
+            git log --oneline "${last}..HEAD"
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          fi
+
   sweep:
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
