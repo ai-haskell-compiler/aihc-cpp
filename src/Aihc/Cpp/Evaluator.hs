@@ -88,8 +88,9 @@ countExtraLinesConsumed st txt moreLines
                   inChar' = not (c == '\'' && not escaped)
                in scanForFunctionMacro False inChar' escaped' rest
           | startsHsBlockComment t ->
-              let (_, remaining) = consumeHsBlockComment t
-               in scanForFunctionMacro False False False remaining
+              let (commentText, remaining) = consumeHsBlockComment t
+                  (inS, inC, esc) = quoteStateAfter commentText
+               in scanForFunctionMacro inS inC esc remaining
           | c == '"' -> scanForFunctionMacro True False False rest
           | c == '\'' -> scanForFunctionMacro False True False rest
           | isIdentStart c ->
@@ -199,7 +200,12 @@ expandWith st painted txt0 =
             -- is gated on that byte rather than run against every byte.
             | c == 0x7B && startsHsComment buf len i ->
                 -- Copied through verbatim, so there is nothing to flush.
-                scan buf (hsCommentEnd buf i) flushed False False False acc changed
+                -- GNU @cpp -traditional@ does not know Haskell comments, so
+                -- a quote inside one still opens a literal that can run
+                -- past the comment's end: @{-'-} 'Tag W@ expands @W@.
+                let !end = hsCommentEnd buf i
+                    !(inS, inC, esc) = quoteStateAfter (substr buf i end)
+                 in scan buf end flushed inS inC esc acc changed
             | c == 0x2D && i + 1 < len && BS.index buf (i + 1) == 0x2D ->
                 -- Haskell line comment: the rest is not expanded.
                 (acc <> slice buf flushed len, changed)
@@ -263,6 +269,21 @@ expandWith st painted txt0 =
         verbatim = scan buf end flushed False False False acc changed
         replaceWith b =
           scan buf end end False False False (acc <> slice buf flushed i <> b) True
+
+-- | The string and character literal state that GNU @cpp -traditional@,
+-- which does not know Haskell comments, is in after reading @txt@ from
+-- outside any literal: @(inString, inChar, escaped)@. A literal that is
+-- still open at a newline ends there, as it does in traditional mode.
+quoteStateAfter :: ByteString -> (Bool, Bool, Bool)
+quoteStateAfter = BS.foldl' step (False, False, False)
+  where
+    step (inString, inChar, escaped) c
+      | c == 0x0A = (False, False, False) -- '\n'
+      | inString = (escaped || c /= 0x22, False, c == 0x5C && not escaped)
+      | inChar = (False, escaped || c /= 0x27, c == 0x5C && not escaped)
+      | c == 0x22 = (True, False, False) -- '"'
+      | c == 0x27 = (False, True, False) -- '\''
+      | otherwise = (False, False, False)
 
 -- | The offset just past the identifier starting at @i@.
 identEnd :: ByteString -> Int -> Int

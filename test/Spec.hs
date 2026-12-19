@@ -167,7 +167,22 @@ lineSpanTests =
       -- so the following line must not be swallowed as its continuation.
       testCase "a line comment ends the multi-line call lookahead" $
         preprocessTo defaultConfig "#define F(a) a\nx = 1 -- F(\n  2)\ny = F(3)\n"
-          @?= "#line 1 \"<input>\"\n\nx = 1 -- F(\n  2)\ny = 3\n"
+          @?= "#line 1 \"<input>\"\n\nx = 1 -- F(\n  2)\ny = 3\n",
+      -- GNU cpp -traditional, which GHC runs, does not know Haskell
+      -- comments, so a quote inside a block comment opens a literal that
+      -- can run past the comment's end. int-cast writes {-'-} before a
+      -- promotion tick to balance the tick's quote.
+      expands
+        "a quote in a block comment balances a promotion tick"
+        "a = {-'-} 'Tag FOO\n"
+        "a = {-'-} 'Tag 1\n",
+      expands "a lone promotion tick still suppresses expansion" "b = 'Tag FOO\n" "b = 'Tag FOO\n",
+      expands "a closed char literal in a block comment" "f = {- 'x' -} FOO\n" "f = {- 'x' -} 1\n",
+      expands "an apostrophe in a block comment opens a literal" "d = {- don't -} FOO\n" "d = {- don't -} FOO\n",
+      expands "a quote in a block comment ends at the newline" "e = {- \" -}\nFOO\n" "e = {- \" -}\n1\n",
+      testCase "a quote in a block comment balances a tick before a call" $
+        preprocessTo defaultConfig "#define F(a) a\nx = {-'-} 'Tag F(2)\n"
+          @?= "#line 1 \"<input>\"\n\nx = {-'-} 'Tag 2\n"
     ]
   where
     expands name body expected =

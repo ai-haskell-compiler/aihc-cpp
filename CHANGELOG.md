@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A quote inside a Haskell block comment now opens a character or string
+  literal for macro expansion, as it does in GNU `cpp -traditional`, which
+  does not know Haskell comments. Thus `{-'-} 'Tag WORD_SIZE_IN_BITS`
+  expands the macro, as with GHC (#31).
+
 ## [2.0.0.3] - 2026-12-15
 
 ### Changed
