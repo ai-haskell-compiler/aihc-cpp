@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.0.0.4] - 2026-12-20
+
 ### Fixed
 
 - A quote inside a Haskell block comment now opens a character or string
