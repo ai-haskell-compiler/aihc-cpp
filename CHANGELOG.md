@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A macro with an empty parameter list, such as `#define E() 1`, now expands.
+  Previously `E()` stayed as it was.
 - `#if` and `#elif` expressions that silently selected the wrong branch now
   agree with GNU `cpp`:
   - Operators without a space between them are separate operators. Previously
