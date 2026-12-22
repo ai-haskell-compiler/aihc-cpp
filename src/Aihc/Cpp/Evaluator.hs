@@ -283,7 +283,7 @@ expandWith st painted txt0 =
             Just (FunctionMacro params body) ->
               case parseCallArgs open (BS.drop end buf) of
                 Call args restAfter open'
-                  | length args == length params ->
+                  | acceptsArgs params args ->
                       -- Arguments are expanded in the caller's paint context,
                       -- before @name@ is painted, so a nested call to the
                       -- same macro inside an argument still expands.
@@ -476,6 +476,13 @@ commentBody commentText =
   if "/*" `C.isPrefixOf` commentText && "*/" `C.isSuffixOf` commentText
     then C.take (C.length commentText - 4) (C.drop 2 commentText)
     else C.drop 2 commentText
+
+-- | Does a macro with these parameters accept these arguments? A call always
+-- has at least one argument, which is empty in @E()@. For a macro with no
+-- parameters, that means no argument.
+acceptsArgs :: [ByteString] -> [ByteString] -> Bool
+acceptsArgs [] args = args == [""]
+acceptsArgs params args = length args == length params
 
 -- | The result of reading the arguments of a function-like macro call. Both
 -- forms give what is now known about the open calls in the text.
