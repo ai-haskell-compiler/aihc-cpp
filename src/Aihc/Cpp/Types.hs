@@ -5,6 +5,7 @@
 module Aihc.Cpp.Types
   ( Config (..),
     MacroDef (..),
+    OpenCalls,
     defaultConfig,
     IncludeKind (..),
     IncludeRequest (..),
@@ -155,6 +156,17 @@ data Step
     -- and preprocessing will continue.
     NeedInclude !IncludeRequest !(Maybe ByteString -> Step)
 
+-- | What is known about calls that never close, from the scans that reached
+-- the end of the text without finding the closing parenthesis.
+--
+-- A key is a place and the state of the scan there: an identifier of the
+-- line, the length of the text after the place on that line, and a number for
+-- the literal that is open. The value is the largest number of open
+-- parentheses that the rest of the text can close from there. Two scans in the
+-- same state at the same place continue in the same way. Thus a scan with more
+-- open parentheses than that can stop, and does not read the rest again.
+type OpenCalls = Map (Int, Int, Int) Int
+
 data EngineState = EngineState
   { stMacros :: !(Map ByteString MacroDef),
     -- | Which bytes any macro name can start with, as a 64-bit set (see
@@ -176,7 +188,10 @@ data EngineState = EngineState
     stHsBlockCommentDepth :: !Int,
     stCBlockCommentDepth :: !Int,
     stCurrentFile :: !FilePath,
-    stCurrentLine :: !Int
+    stCurrentLine :: !Int,
+    -- | What earlier lookaheads for calls that span lines found out about
+    -- the current file.
+    stOpenCalls :: !OpenCalls
   }
 
 emptyState :: FilePath -> EngineState
@@ -193,7 +208,8 @@ emptyState filePath =
       stHsBlockCommentDepth = 0,
       stCBlockCommentDepth = 0,
       stCurrentFile = filePath,
-      stCurrentLine = 1
+      stCurrentLine = 1,
+      stOpenCalls = M.empty
     }
 
 -- | Define a macro, keeping the first-byte blooms in step. Adding a name
