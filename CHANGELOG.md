@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A macro with an empty parameter list, such as `#define E() 1`, now expands.
+  Previously `E()` stayed as it was.
+
 ## [2.0.0.4] - 2026-12-20
 
 ### Fixed
