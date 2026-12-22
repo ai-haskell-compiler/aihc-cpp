@@ -500,7 +500,7 @@ processFile filePath cursor trailingNl stack !lineNo st k =
                 else case parsedDirective of
                   Nothing ->
                     -- Try multi-line expansion: look ahead at future lines via cursor
-                    let (expanded, extraConsumed) =
+                    let (expanded, extraConsumed, openCalls) =
                           expandLineBySpanMultiline st (lineScanSpans lineScan) restCursor
                      in if extraConsumed > 0
                           then
@@ -519,10 +519,11 @@ processFile filePath cursor trailingNl stack !lineNo st k =
                                   (emitLogicalLine (lineSpan + totalExtraSpan) nextLineNo' expanded st)
                                     { stCurrentLine = nextLineNo',
                                       stHsBlockCommentDepth = finalHs,
-                                      stCBlockCommentDepth = finalC
+                                      stCBlockCommentDepth = finalC,
+                                      stOpenCalls = openCalls
                                     }
                              in processFile filePath remainingCursor hasTrailingNl stack nextLineNo' st' k
-                          else continue (emitLogicalLine lineSpan nextLineNo expanded st)
+                          else continue ((emitLogicalLine lineSpan nextLineNo expanded st) {stOpenCalls = openCalls})
                   Just directive ->
                     handleDirective ctx st directive
 
@@ -716,7 +717,7 @@ handleIncludeDirective ctx st kind includeTarget
           -- empty line (matching splitOn "\n" semantics).
           includeHasTrailingNl = not (BS.null includeBytes) && BS.last includeBytes == 0x0A
           stWithIncludePragma =
-            emitLine (linePragma 1 includeFilePath) (st {stCurrentFile = includeFilePath, stCurrentLine = 1})
+            emitLine (linePragma 1 includeFilePath) (st {stCurrentFile = includeFilePath, stCurrentLine = 1, stOpenCalls = M.empty})
           resumeParent stAfterInclude =
             processFile
               (lcFilePath ctx)
@@ -726,7 +727,7 @@ handleIncludeDirective ctx st kind includeTarget
               (lcNextLineNo ctx)
               ( emitLine
                   (linePragma (lcNextLineNo ctx) (lcFilePath ctx))
-                  (stAfterInclude {stCurrentFile = lcFilePath ctx, stCurrentLine = lcNextLineNo ctx})
+                  (stAfterInclude {stCurrentFile = lcFilePath ctx, stCurrentLine = lcNextLineNo ctx, stOpenCalls = stOpenCalls st})
               )
               (lcDone ctx)
        in processFile includeFilePath includeCursor includeHasTrailingNl [] 1 stWithIncludePragma resumeParent
