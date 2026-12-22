@@ -1,0 +1,1 @@
+MIN_VERSION_base(4,18,0) || ONE == 2

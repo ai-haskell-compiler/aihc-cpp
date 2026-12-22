@@ -1,0 +1,64 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Make sure that the output lines stay in step with the input lines.
+--
+-- GHC reports source positions from those lines, and GNU @cpp -traditional@
+-- keeps them in step. This target is not a part of @fuzz-preprocess@, because
+-- the fuzzer does not mutate an input that fails.
+module Main (main) where
+
+import Aihc.Cpp (Result (..), Step (..), defaultConfig, preprocess)
+import Control.Monad (when)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString.Char8 as C
+import Data.Char (isAlpha, isDigit)
+
+main :: IO ()
+main = do
+  source <- C.getContents
+  when (hasPlainLineNumbers source && drifts source) $
+    errorWithoutStackTrace ("line drift: " <> culprit source)
+
+-- | Without these directives, the output is one @#line@ line and then one line
+-- for each line of the source.
+hasPlainLineNumbers :: ByteString -> Bool
+hasPlainLineNumbers = not . any (changesLines . directiveName) . C.lines
+  where
+    changesLines name =
+      name `elem` ["include", "error", "line"] || C.any isDigit (C.take 1 name)
+
+-- | The word after the @#@ of a directive, or an empty string.
+directiveName :: ByteString -> ByteString
+directiveName line =
+  case C.uncons (C.dropWhile isBlank line) of
+    Just ('#', rest) -> C.takeWhile (\c -> isAlpha c || isDigit c) (C.dropWhile isBlank rest)
+    _ -> ""
+  where
+    isBlank c = c `elem` (" \t\r\f\v" :: String)
+
+drifts :: ByteString -> Bool
+drifts source =
+  C.count '\n' (output (preprocess defaultConfig source)) /= length (C.lines source) + 1
+  where
+    output (Done result) = resultOutput result
+    output (NeedInclude _ continue) = output (continue Nothing)
+
+-- | The kind of the line that first moves the output. Each kind is a
+-- different failure for the fuzzer.
+culprit :: ByteString -> String
+culprit source =
+  case [prefix | n <- [1 .. length ls], let prefix = take n ls, drifts (C.unlines prefix)] of
+    prefix : _ -> describe (reverse prefix)
+    [] -> "end of input"
+  where
+    ls = C.lines source
+    describe (line : before : _)
+      | "\\" `C.isSuffixOf` before = "backslash before " <> kind line
+    describe (line : _) = kind line
+    describe [] = "empty input"
+    kind line
+      | name `elem` ["define", "undef", "if", "ifdef", "ifndef", "elif", "else", "endif", "pragma", "warning"] = "#" <> C.unpack name
+      | C.null name = "text"
+      | otherwise = "unknown directive"
+      where
+        name = directiveName line
