@@ -1,3 +1,5 @@
 /dist-newstyle/
 /result
 
+.aihc-fuzz/
+.aihc-target/
