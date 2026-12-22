@@ -9,7 +9,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.Text.Encoding as TE
 import Data.Word (Word8)
 import Test.Progress (CaseMeta (..), Outcome (..), evaluateCase, loadManifest)
-import Test.Tasty (TestTree, defaultMain, testGroup)
+import Test.Tasty (TestTree, defaultMain, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit (Assertion, assertFailure, testCase)
 import qualified Test.Tasty.QuickCheck as QC
 
@@ -21,7 +21,7 @@ main = do
     ( testGroup
         "cpp-oracle"
         ( checks
-            <> [linePragmaTest, dateTimeTest, functionMacroArgumentTest, functionMacroUnclosedCallTest, emptyParameterListTests, definedConditionSpacingTest, conditionExpressionTests, stringContinuationTests, tokenPastingTests, ccallLineCommentTest]
+            <> [linePragmaTest, dateTimeTest, functionMacroArgumentTest, functionMacroUnclosedCallTest, emptyParameterListTests, unclosedCallTimeTests, definedConditionSpacingTest, conditionExpressionTests, stringContinuationTests, tokenPastingTests, ccallLineCommentTest]
             <> [pragmaOnceTest, macroRescanTests, pragmaInsideBlockCommentTests, encodingTests]
             <> [lineSpanTests]
             <> [QC.testProperty "dummy quickcheck property" prop_dummy]
@@ -277,6 +277,29 @@ functionMacroUnclosedCallTest =
       Done result ->
         resultOutput result @?= "#line 1 \"<input>\"\n\nID(\n"
       _ -> assertFailure "expected Done"
+
+-- | Many calls that never close. Reading to the end of the file or of the line
+-- again for each call takes minutes here, and reading once takes milliseconds,
+-- so the time limit does not depend on the speed of the machine.
+unclosedCallTimeTests :: TestTree
+unclosedCallTimeTests =
+  localOption (mkTimeout 20000000) $
+    testGroup
+      "many unclosed calls"
+      [ unchanged "one on each line" (C.concat (replicate 10000 "F(\n")),
+        unchanged "one on each line, inside a string that stays open" (C.concat (replicate 10000 "F(\\\"y\n")),
+        unchanged "nested on one line" (C.concat (replicate 100000 "F(") <> "\n"),
+        testCase "a call that closes after an unclosed one still expands" $
+          preprocessTo defaultConfig (define <> "F(\nF((\nF(1\n)\n")
+            @?= "#line 1 \"<input>\"\n\nF(\nF((\n1\n"
+      ]
+  where
+    define = "#define F(a) a\n"
+    unchanged name body =
+      testCase name $
+        if preprocessTo defaultConfig (define <> body) == "#line 1 \"<input>\"\n\n" <> body
+          then pure ()
+          else assertFailure "the output is different from the input"
 
 emptyParameterListTests :: TestTree
 emptyParameterListTests =

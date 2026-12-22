@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Performance
+
+- Function-like macro calls that never close no longer take cubic time across
+  lines, or quadratic time on one line. A file with 3000 lines of `F(` took
+  19 seconds and now takes a few milliseconds.
+
 ### Fixed
 
 - A macro with an empty parameter list, such as `#define E() 1`, now expands.

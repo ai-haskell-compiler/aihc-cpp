@@ -10,7 +10,7 @@ module Aihc.Cpp.Evaluator
 where
 
 import Aihc.Cpp.Parser (isIdentChar, isIdentStart, isSpaceChar)
-import Aihc.Cpp.Types (EngineState (..), MacroDef (..), bloomMember)
+import Aihc.Cpp.Types (EngineState (..), MacroDef (..), OpenCalls, bloomMember)
 import Data.Bits (complement, shift, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -33,112 +33,159 @@ expandMacros st = expandWith st S.empty
 
 -- | Expand macros with multi-line support. When a function-like macro call
 -- spans multiple lines, continuation lines are consumed from @moreLines@.
--- Returns the expanded text and the number of extra lines consumed.
-expandMacrosMultiline :: EngineState -> ByteString -> [ByteString] -> (ByteString, Int)
-expandMacrosMultiline st txt moreLines =
-  let extraNeeded = countExtraLinesConsumed st txt moreLines
+-- Returns the expanded text, the number of extra lines consumed, and the new
+-- value of 'stOpenCalls'.
+--
+-- Each line comes with the offset of the line after it, which identifies it.
+expandMacrosMultiline :: EngineState -> (Int, ByteString) -> [(Int, ByteString)] -> (ByteString, Int, OpenCalls)
+expandMacrosMultiline st line@(_, txt) moreLines =
+  let (extraNeeded, openCalls) = countExtraLinesConsumed st line moreLines
    in if extraNeeded == 0
-        then (expandMacros st txt, 0)
+        then (expandMacros st txt, 0, openCalls)
         else
-          let combinedLines = txt : take extraNeeded moreLines
+          let combinedLines = txt : map snd (take extraNeeded moreLines)
               combined = C.intercalate "\n" combinedLines
               expanded = expandMacros st combined
-           in (expanded, extraNeeded)
+           in (expanded, extraNeeded, openCalls)
 
 -- | Count how many extra lines a function macro call consumes.
 -- Scans the first line for an identifier that matches a function macro,
 -- then checks if parseCallArgs needs to span into continuation lines.
-countExtraLinesConsumed :: EngineState -> ByteString -> [ByteString] -> Int
-countExtraLinesConsumed st txt moreLines
+--
+-- A call that never closes is only known to be one at the end of the file, so
+-- the scan records what it found, for the calls on later lines.
+countExtraLinesConsumed :: EngineState -> (Int, ByteString) -> [(Int, ByteString)] -> (Int, OpenCalls)
+countExtraLinesConsumed st (lineId, txt) moreLines
   -- A module that defines no function-like macro cannot have a call
   -- spanning lines, and most do not; skipping the scan saves a second
   -- walk over every line of the file.
-  | funBloom == 0 = 0
-  | otherwise = scanForFunctionMacro False False False txt
+  | funBloom == 0 = (0, stOpenCalls st)
+  | otherwise = scanForFunctionMacro (stOpenCalls st) False False False txt
   where
     macros = stMacros st
     funBloom = stFunMacroBloom st
 
-    scanForFunctionMacro :: Bool -> Bool -> Bool -> ByteString -> Int
-    scanForFunctionMacro _ _ _ t | C.null t = 0
-    scanForFunctionMacro inString inChar escaped t =
+    scanForFunctionMacro :: OpenCalls -> Bool -> Bool -> Bool -> ByteString -> (Int, OpenCalls)
+    scanForFunctionMacro known _ _ _ t | C.null t = (0, known)
+    scanForFunctionMacro known inString inChar escaped t =
       case C.uncons t of
-        Nothing -> 0
+        Nothing -> (0, known)
         Just (c, rest)
           | inString ->
               let escaped' = c == '\\' && not escaped
                   inString' = not (c == '"' && not escaped)
-               in scanForFunctionMacro inString' False escaped' rest
+               in scanForFunctionMacro known inString' False escaped' rest
           | inChar ->
               let escaped' = c == '\\' && not escaped
                   inChar' = not (c == '\'' && not escaped)
-               in scanForFunctionMacro False inChar' escaped' rest
+               in scanForFunctionMacro known False inChar' escaped' rest
           | startsHsBlockComment t ->
               let (commentText, remaining) = consumeHsBlockComment t
                   (inS, inC, esc) = quoteStateAfter commentText
-               in scanForFunctionMacro inS inC esc remaining
-          | c == '"' -> scanForFunctionMacro True False False rest
-          | c == '\'' -> scanForFunctionMacro False True False rest
+               in scanForFunctionMacro known inS inC esc remaining
+          | c == '"' -> scanForFunctionMacro known True False False rest
+          | c == '\'' -> scanForFunctionMacro known False True False rest
           | isIdentStart c ->
               let (ident, rest') = C.span isIdentChar t
                in if not (bloomMember funBloom (BS.head ident))
-                    then scanForFunctionMacro False False False rest'
+                    then scanForFunctionMacro known False False False rest'
                     else case M.lookup ident macros of
                       Just (FunctionMacro _ _) ->
-                        case tryMultilineCallArgs rest' of
-                          Just n -> n
-                          Nothing -> scanForFunctionMacro False False False rest'
-                      _ -> scanForFunctionMacro False False False rest'
-          | otherwise -> scanForFunctionMacro False False False rest
+                        case tryMultilineCallArgs known rest' of
+                          Right n -> (n, known)
+                          Left known' -> scanForFunctionMacro known' False False False rest'
+                      _ -> scanForFunctionMacro known False False False rest'
+          | otherwise -> scanForFunctionMacro known False False False rest
 
     -- Try to parse function call args, potentially spanning multiple lines.
-    -- Returns Just n if the call spans n extra lines, Nothing if no call.
-    tryMultilineCallArgs :: ByteString -> Maybe Int
-    tryMultilineCallArgs rest = seekOpenParen (C.dropWhile isSpaceChar rest) 0
-
-    seekOpenParen :: ByteString -> Int -> Maybe Int
-    seekOpenParen remaining extraLines =
-      case C.uncons remaining of
-        Just ('(', afterOpen) ->
-          findClosingParen 0 afterOpen extraLines
-        Just _ ->
-          Nothing
-        Nothing ->
-          case drop extraLines moreLines of
-            [] -> Nothing
-            (nextLine : _) ->
-              seekOpenParen (C.dropWhile isSpaceChar nextLine) (extraLines + 1)
-
-    findClosingParen :: Int -> ByteString -> Int -> Maybe Int
-    findClosingParen = goClosing False False False
+    -- Returns Right n if the call spans n extra lines. If there is no call,
+    -- returns Left with what is now known about open calls.
+    tryMultilineCallArgs :: OpenCalls -> ByteString -> Either OpenCalls Int
+    tryMultilineCallArgs known afterName = seekOpenParen lineId (C.dropWhile isSpaceChar afterName) moreLines 0
       where
-        goClosing :: Bool -> Bool -> Bool -> Int -> ByteString -> Int -> Maybe Int
-        goClosing inString inChar escaped depth remaining extraLines =
+        seekOpenParen :: Int -> ByteString -> [(Int, ByteString)] -> Int -> Either OpenCalls Int
+        seekOpenParen !line remaining future !extraLines =
           case C.uncons remaining of
+            Just ('(', afterOpen) ->
+              goClosing False False False 1 emptyTrail line afterOpen future extraLines
+            Just _ ->
+              Left known
             Nothing ->
-              -- Need more lines
-              case drop extraLines moreLines of
-                [] -> Nothing -- No more lines, unclosed call
-                (nextLine : _) ->
-                  goClosing inString inChar escaped depth (C.cons '\n' nextLine) (extraLines + 1)
-            Just (ch, rest)
-              | inString ->
-                  let escaped' = ch == '\\' && not escaped
-                      inString' = not (ch == '"' && not escaped)
-                   in goClosing inString' False escaped' depth rest extraLines
-              | inChar ->
-                  let escaped' = ch == '\\' && not escaped
-                      inChar' = not (ch == '\'' && not escaped)
-                   in goClosing False inChar' escaped' depth rest extraLines
-              | startsHsBlockComment remaining ->
-                  let (_, afterComment) = consumeHsBlockComment remaining
-                   in goClosing False False False depth afterComment extraLines
-              | ch == '"' -> goClosing True False False depth rest extraLines
-              | ch == '\'' -> goClosing False True False depth rest extraLines
-              | ch == '(' -> goClosing False False False (depth + 1) rest extraLines
-              | ch == ')' && depth > 0 -> goClosing False False False (depth - 1) rest extraLines
-              | ch == ')' -> Just extraLines
-              | otherwise -> goClosing False False False depth rest extraLines
+              case future of
+                [] -> Left known
+                (line', nextLine) : future' ->
+                  seekOpenParen line' (C.dropWhile isSpaceChar nextLine) future' (extraLines + 1)
+
+        -- @depth@ counts the open parentheses, with the one of the call.
+        goClosing :: Bool -> Bool -> Bool -> Int -> Trail -> Int -> ByteString -> [(Int, ByteString)] -> Int -> Either OpenCalls Int
+        goClosing !inString !inChar !escaped !depth trail0 !line remaining future !extraLines =
+          case checkpoint known (line, C.length remaining, literalState inString inChar escaped) depth trail0 of
+            Left known' -> Left known'
+            Right trail ->
+              case C.uncons remaining of
+                Nothing ->
+                  -- Need more lines
+                  case future of
+                    [] -> Left (recordTrail depth trail known) -- No more lines, unclosed call
+                    (line', nextLine) : future' ->
+                      -- The newline ends an escape, and changes nothing else.
+                      goClosing inString inChar False depth trail line' nextLine future' (extraLines + 1)
+                Just (ch, rest)
+                  | inString ->
+                      let escaped' = ch == '\\' && not escaped
+                          inString' = not (ch == '"' && not escaped)
+                       in goClosing inString' False escaped' depth trail line rest future extraLines
+                  | inChar ->
+                      let escaped' = ch == '\\' && not escaped
+                          inChar' = not (ch == '\'' && not escaped)
+                       in goClosing False inChar' escaped' depth trail line rest future extraLines
+                  | startsHsBlockComment remaining ->
+                      let (_, afterComment) = consumeHsBlockComment remaining
+                       in goClosing False False False depth trail line afterComment future extraLines
+                  | ch == '"' -> goClosing True False False depth trail line rest future extraLines
+                  | ch == '\'' -> goClosing False True False depth trail line rest future extraLines
+                  | ch == '(' -> goClosing False False False (depth + 1) trail line rest future extraLines
+                  | ch == ')' && depth > 1 -> goClosing False False False (depth - 1) (lowerTrail (depth - 1) trail) line rest future extraLines
+                  | ch == ')' -> Right extraLines
+                  | otherwise -> goClosing False False False depth trail line rest future extraLines
+
+-- | The checkpoints of one scan for a closing parenthesis, with the newest
+-- first, and the smallest depth since the newest one. Each checkpoint has its
+-- key, its depth, and the smallest depth between it and the one before it.
+data Trail = Trail !Int ![((Int, Int, Int), Int, Int)]
+
+emptyTrail :: Trail
+emptyTrail = Trail maxBound []
+
+lowerTrail :: Int -> Trail -> Trail
+lowerTrail depth (Trail lowest checkpoints) = Trail (min depth lowest) checkpoints
+
+literalState :: Bool -> Bool -> Bool -> Int
+literalState inString inChar escaped
+  | inString = if escaped then 2 else 1
+  | inChar = if escaped then 4 else 3
+  | otherwise = 0
+
+-- | Make a checkpoint if the place is one for it: one in 64 bytes, which
+-- includes the end of each line. The result is Left if the call is now known
+-- to stay open.
+checkpoint :: OpenCalls -> (Int, Int, Int) -> Int -> Trail -> Either OpenCalls Trail
+checkpoint known key@(_, after, _) depth trail@(Trail lowest checkpoints)
+  | after .&. 63 /= 0 = Right trail
+  | Just closable <- M.lookup key known,
+    depth > closable =
+      Left (recordTrail (depth - closable) trail known)
+  | otherwise = Right (Trail maxBound ((key, depth, lowest) : checkpoints))
+{-# INLINE checkpoint #-}
+
+-- | Record each checkpoint of a scan that did not find the end of its call.
+-- The first argument is the smallest depth after the end of the trail.
+recordTrail :: Int -> Trail -> OpenCalls -> OpenCalls
+recordTrail end (Trail lowest0 checkpoints0) = go (min end lowest0) checkpoints0
+  where
+    go _ [] known = known
+    go lowest ((key, depth, before) : older) known =
+      go (min lowest before) older (M.insert key (depth - min depth lowest) known)
 
 -- | Blue-paint macro expansion: expand @txt@, leaving any name in
 -- @painted@ alone so that a macro cannot re-enter itself. A single pass
@@ -151,20 +198,24 @@ countExtraLinesConsumed st txt moreLines
 -- every line of every module, and almost no line expands anything.
 expandWith :: EngineState -> Set ByteString -> ByteString -> ByteString
 expandWith st painted txt0 =
-  case scan txt0 0 0 False False False mempty False of
+  case scan M.empty txt0 0 0 False False False mempty False of
     (_, False) -> txt0
     (acc, True) -> builderToBytes acc
   where
     macros = stMacros st
     bloom = stMacroBloom st
 
-    -- \| @scan buf i flushed inString inChar escaped acc changed@ walks
+    -- \| @scan open buf i flushed inString inChar escaped acc changed@ walks
     -- @buf@ from offset @i@; everything before @flushed@ is already in
     -- @acc@. An expansion may continue in a different buffer (a
     -- function-like call whose argument list held a line comment is
     -- rewritten), so the buffer travels with the loop.
-    scan :: ByteString -> Int -> Int -> Bool -> Bool -> Bool -> BSB.Builder -> Bool -> (BSB.Builder, Bool)
-    scan !buf !i !flushed !inString !inChar !escaped acc !changed
+    --
+    -- @open@ holds what is known about the calls in @buf@ that never close.
+    -- Without it, a line of nested calls that do not close is read to its end
+    -- for each call.
+    scan :: OpenCalls -> ByteString -> Int -> Int -> Bool -> Bool -> Bool -> BSB.Builder -> Bool -> (BSB.Builder, Bool)
+    scan !open !buf !i !flushed !inString !inChar !escaped acc !changed
       | i >= len = (acc <> slice buf flushed len, changed)
       -- Matched against a 'case' rather than bound in a @where@: a
       -- @where@ binding the end-of-input guard does not use is a thunk,
@@ -174,14 +225,14 @@ expandWith st painted txt0 =
             | inString ->
                 let escaped' = c == 0x5C && not escaped -- '\\'
                     inString' = escaped || c /= 0x22 -- '"'
-                 in scan buf (i + 1) flushed inString' False escaped' acc changed
+                 in scan open buf (i + 1) flushed inString' False escaped' acc changed
             | inChar ->
                 let escaped' = c == 0x5C && not escaped -- '\\'
                     inChar' = escaped || c /= 0x27 -- '\''
-                 in scan buf (i + 1) flushed False inChar' escaped' acc changed
-            | c == 0x22 -> scan buf (i + 1) flushed True False False acc changed -- '"'
-            | c == 0x27 -> scan buf (i + 1) flushed False True False acc changed -- '\''
-            | isIdentStartByte c -> expandIdent buf i flushed acc changed
+                 in scan open buf (i + 1) flushed False inChar' escaped' acc changed
+            | c == 0x22 -> scan open buf (i + 1) flushed True False False acc changed -- '"'
+            | c == 0x27 -> scan open buf (i + 1) flushed False True False acc changed -- '\''
+            | isIdentStartByte c -> expandIdent open buf i flushed acc changed
             -- A block comment can only open on '{', so the three-byte test
             -- is gated on that byte rather than run against every byte.
             | c == 0x7B && startsHsComment buf len i ->
@@ -191,12 +242,12 @@ expandWith st painted txt0 =
                 -- past the comment's end: @{-'-} 'Tag W@ expands @W@.
                 let !end = hsCommentEnd buf i
                     !(inS, inC, esc) = quoteStateAfter (substr buf i end)
-                 in scan buf end flushed inS inC esc acc changed
+                 in scan open buf end flushed inS inC esc acc changed
             | c == 0x2D && i + 1 < len && BS.index buf (i + 1) == 0x2D ->
                 -- Haskell line comment: the rest is not expanded.
                 (acc <> slice buf flushed len, changed)
             | otherwise ->
-                scan buf (skipDull buf len (i + 1)) flushed False False False acc changed
+                scan open buf (skipDull buf len (i + 1)) flushed False False False acc changed
       where
         len = BS.length buf
 
@@ -206,19 +257,19 @@ expandWith st painted txt0 =
     -- no macro — allocates nothing. Everything the rare path needs
     -- (@name@, the painted set, the continuations) would otherwise be a
     -- thunk built once per identifier in the corpus.
-    expandIdent :: ByteString -> Int -> Int -> BSB.Builder -> Bool -> (BSB.Builder, Bool)
-    expandIdent !buf !i !flushed acc !changed
+    expandIdent :: OpenCalls -> ByteString -> Int -> Int -> BSB.Builder -> Bool -> (BSB.Builder, Bool)
+    expandIdent !open !buf !i !flushed acc !changed
       -- No macro name starts with this byte: much the commonest outcome,
       -- and it costs one bit test rather than a walk of the macro map.
       | not (bloomMember bloom (BS.index buf i)) =
-          scan buf end flushed False False False acc changed
-      | otherwise = expandNamed buf i end (substr buf i end) flushed acc changed
+          scan open buf end flushed False False False acc changed
+      | otherwise = expandNamed open buf i end (substr buf i end) flushed acc changed
       where
         !end = identEnd buf i
 
     -- \| Handle an identifier whose first byte a macro name could share.
-    expandNamed :: ByteString -> Int -> Int -> ByteString -> Int -> BSB.Builder -> Bool -> (BSB.Builder, Bool)
-    expandNamed !buf !i !end !name !flushed acc !changed
+    expandNamed :: OpenCalls -> ByteString -> Int -> Int -> ByteString -> Int -> BSB.Builder -> Bool -> (BSB.Builder, Bool)
+    expandNamed !open !buf !i !end !name !flushed acc !changed
       | S.member name painted = verbatim
       | name == "__LINE__" = replaceWith (BSB.string8 (show (stCurrentLine st)))
       | name == "__FILE__" = replaceWith (BSB.string8 (show (stCurrentFile st)))
@@ -230,8 +281,8 @@ expandWith st painted txt0 =
                     (expandWith st painted' (normalizeObjectReplacement replacement))
                 )
             Just (FunctionMacro params body) ->
-              case parseCallArgs (BS.drop end buf) of
-                Just (args, restAfter)
+              case parseCallArgs open (BS.drop end buf) of
+                Call args restAfter open'
                   | acceptsArgs params args ->
                       -- Arguments are expanded in the caller's paint context,
                       -- before @name@ is painted, so a nested call to the
@@ -240,6 +291,7 @@ expandWith st painted txt0 =
                           body' = substituteMacroArgs (M.fromList (zip params macroArgs)) body
                           expanded = expandWith st painted' body'
                        in scan
+                            open'
                             restAfter
                             0
                             0
@@ -248,13 +300,14 @@ expandWith st painted txt0 =
                             False
                             (acc <> slice buf flushed i <> BSB.byteString expanded)
                             True
-                _ -> verbatim
+                Call {} -> verbatim
+                NoCall open' -> scan open' buf end flushed False False False acc changed
             Nothing -> verbatim
       where
         painted' = S.insert name painted
-        verbatim = scan buf end flushed False False False acc changed
+        verbatim = scan open buf end flushed False False False acc changed
         replaceWith b =
-          scan buf end end False False False (acc <> slice buf flushed i <> b) True
+          scan open buf end end False False False (acc <> slice buf flushed i <> b) True
 
 -- | The string and character literal state that GNU @cpp -traditional@,
 -- which does not know Haskell comments, is in after reading @txt@ from
@@ -431,60 +484,80 @@ acceptsArgs :: [ByteString] -> [ByteString] -> Bool
 acceptsArgs [] args = args == [""]
 acceptsArgs params args = length args == length params
 
--- | Parse function-like macro call arguments.
-parseCallArgs :: ByteString -> Maybe ([ByteString], ByteString)
-parseCallArgs input = do
-  ('(', rest) <- C.uncons (C.dropWhile isSpaceChar input)
-  parseArgs False False False 0 [] mempty rest
+-- | The result of reading the arguments of a function-like macro call. Both
+-- forms give what is now known about the open calls in the text.
+data CallArgs
+  = -- | The arguments, and the text after the call.
+    Call ![ByteString] !ByteString !OpenCalls
+  | -- | There is no argument list, or it does not close.
+    NoCall !OpenCalls
 
-parseArgs :: Bool -> Bool -> Bool -> Int -> [ByteString] -> BSB.Builder -> ByteString -> Maybe ([ByteString], ByteString)
-parseArgs inString inChar escaped depth argsRev current remaining =
+-- | Parse function-like macro call arguments.
+parseCallArgs :: OpenCalls -> ByteString -> CallArgs
+parseCallArgs known input =
+  case C.uncons (C.dropWhile isSpaceChar input) of
+    Just ('(', rest) -> parseArgs known emptyTrail False False False 0 [] mempty rest
+    _ -> NoCall known
+
+parseArgs :: OpenCalls -> Trail -> Bool -> Bool -> Bool -> Int -> [ByteString] -> BSB.Builder -> ByteString -> CallArgs
+parseArgs known trail0 !inString !inChar !escaped !depth argsRev current remaining =
+  case checkpoint known (0, C.length remaining, literalState inString inChar escaped) (depth + 1) trail0 of
+    Left known' -> NoCall known'
+    Right trail -> parseArg known trail inString inChar escaped depth argsRev current remaining
+
+parseArg :: OpenCalls -> Trail -> Bool -> Bool -> Bool -> Int -> [ByteString] -> BSB.Builder -> ByteString -> CallArgs
+parseArg known trail inString inChar escaped depth argsRev current remaining =
   case C.uncons remaining of
-    Nothing -> Nothing
+    Nothing -> NoCall (recordTrail (depth + 1) trail known)
     Just (ch, rest)
       | inString ->
           let escaped' = ch == '\\' && not escaped
               inString' = not (ch == '"' && not escaped)
-           in parseArgs inString' False escaped' depth argsRev (current <> BSB.char8 ch) rest
+           in parseArgs known trail inString' False escaped' depth argsRev (current <> BSB.char8 ch) rest
       | inChar ->
           let escaped' = ch == '\\' && not escaped
               inChar' = not (ch == '\'' && not escaped)
-           in parseArgs False inChar' escaped' depth argsRev (current <> BSB.char8 ch) rest
+           in parseArgs known trail False inChar' escaped' depth argsRev (current <> BSB.char8 ch) rest
       | startsHsBlockComment remaining ->
           let (commentText, afterComment) = consumeHsBlockComment remaining
-           in parseArgs False False False depth argsRev (current <> BSB.byteString commentText) afterComment
+           in parseArgs known trail False False False depth argsRev (current <> BSB.byteString commentText) afterComment
       | ch == '"' ->
-          parseArgs True False False depth argsRev (current <> BSB.char8 ch) rest
+          parseArgs known trail True False False depth argsRev (current <> BSB.char8 ch) rest
       | ch == '\'' ->
-          parseArgs False True False depth argsRev (current <> BSB.char8 ch) rest
+          parseArgs known trail False True False depth argsRev (current <> BSB.char8 ch) rest
       | ch == '(' ->
-          parseArgs False False False (depth + 1) argsRev (current <> BSB.char8 ch) rest
+          parseArgs known trail False False False (depth + 1) argsRev (current <> BSB.char8 ch) rest
       | ch == ')' && depth > 0 ->
-          parseArgs False False False (depth - 1) argsRev (current <> BSB.char8 ch) rest
+          parseArgs known (lowerTrail depth trail) False False False (depth - 1) argsRev (current <> BSB.char8 ch) rest
       | ch == ')' && depth == 0 ->
           let arg = trimSpacesBytes (builderToBytes current)
               argsRev' =
                 if C.null arg && null argsRev
                   then [""]
                   else arg : argsRev
-           in Just (reverse argsRev', rest)
+           in Call (reverse argsRev') rest known
       | ch == ',' && depth == 0 ->
           let arg = trimSpacesBytes (builderToBytes current)
-           in parseArgs False False False depth (arg : argsRev) mempty rest
+           in parseArgs known trail False False False depth (arg : argsRev) mempty rest
       | ch == '-' && depth == 0,
         Just ('-', afterDash) <- C.uncons rest ->
           -- Haskell line comment inside arg list: close the arg, find ')' in comment
           let commentText = "--" <> afterDash
            in case findLastCloseParen commentText of
-                Nothing -> Nothing
+                Nothing -> NoCall known
                 Just (commentPrefix, afterClose) ->
                   let currentText = builderToBytes current
                       arg = trimSpacesBytes currentText
                       trailingWS = C.takeWhileEnd isSpaceChar currentText
                       argsRev' = if C.null arg && null argsRev then [""] else arg : argsRev
-                   in Just (reverse argsRev', trailingWS <> commentPrefix <> afterClose)
+                   in Call (reverse argsRev') (trailingWS <> commentPrefix <> afterClose) M.empty
+      | ch == '-',
+        "-" `C.isPrefixOf` rest ->
+          -- For a call that starts at the innermost parenthesis, this is a
+          -- line comment. Count it as a place where that call can end.
+          parseArgs known (lowerTrail depth trail) False False False depth argsRev (current <> BSB.char8 ch) rest
       | otherwise ->
-          parseArgs False False False depth argsRev (current <> BSB.char8 ch) rest
+          parseArgs known trail False False False depth argsRev (current <> BSB.char8 ch) rest
 
 -- | Find the last ')' in text and split before it.
 findLastCloseParen :: ByteString -> Maybe (ByteString, ByteString)

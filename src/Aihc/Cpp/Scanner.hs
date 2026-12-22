@@ -18,12 +18,13 @@ import Aihc.Cpp.Cursor
     sliceBytes,
   )
 import Aihc.Cpp.Evaluator (expandMacros, expandMacrosMultiline)
-import Aihc.Cpp.Types (EngineState)
+import Aihc.Cpp.Types (EngineState (..), OpenCalls)
 import Data.Bits (bit, testBit, (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Unsafe as BSU
+import Data.Maybe (fromMaybe)
 import Data.Word (Word64, Word8)
 import Prelude hiding (null)
 
@@ -50,12 +51,13 @@ expandLineBySpan st =
 -- | Expand macros in a list of line spans with multi-line lookahead.
 -- When a function macro call spans multiple lines, continuation lines
 -- are consumed from the @futureCursor@ (positioned after the current line).
--- Returns (expanded text, number of extra lines consumed).
+-- Returns the expanded text, the number of extra lines consumed, and the new
+-- value of 'stOpenCalls'.
 --
 -- Multi-line expansion is only attempted for lines that consist entirely
 -- of code spans (no inline comments). Mixed code/comment lines use
 -- single-line expansion to preserve comment span positions.
-expandLineBySpanMultiline :: EngineState -> [LineSpan] -> Cursor -> (ByteString, Int)
+expandLineBySpanMultiline :: EngineState -> [LineSpan] -> Cursor -> (ByteString, Int, OpenCalls)
 expandLineBySpanMultiline st spans futureCursor =
   let commentSpans = filter lineSpanInBlockComment spans
       hasLineComment = any (\s -> "--" `C.isPrefixOf` lineSpanText s) commentSpans
@@ -66,15 +68,15 @@ expandLineBySpanMultiline st spans futureCursor =
    in if hasLineComment || hasHsComment
         then -- Haskell comments stay in the token stream, so expand the full line.
           let fullText = concatSpans spans
-           in (expandMacros st fullText, 0)
+           in (expandMacros st fullText, 0, stOpenCalls st)
         else
           if hasCBlockComment
             then -- C comments are stripped to spaces, so preserve per-span handling.
-              (expandLineBySpan st spans, 0)
+              (expandLineBySpan st spans, 0, stOpenCalls st)
             else -- Pure code line: try multi-line expansion
               let codeText = concatSpans spans
                   futureCodeLines = cursorToLines futureCursor
-               in expandMacrosMultiline st codeText futureCodeLines
+               in expandMacrosMultiline st (curPos futureCursor, codeText) futureCodeLines
 
 -- | Join the text of a line's spans. A line with no comment on it is a
 -- single span, and returning that slice unchanged keeps the common case
@@ -84,14 +86,16 @@ concatSpans [one] = lineSpanText one
 concatSpans spans = C.concat (map lineSpanText spans)
 
 -- | Extract lines from a cursor as a lazy list of byte slices.
--- Each line is the content up to the next newline (or EOF).
-cursorToLines :: Cursor -> [ByteString]
+-- Each line is the content up to the next newline (or EOF), with the offset
+-- of the line after it.
+cursorToLines :: Cursor -> [(Int, ByteString)]
 cursorToLines !cur
   | null cur = []
   | otherwise =
       let eol = findNewline cur
           lineText = sliceBytes (curPos cur) (curPos eol) cur
-       in lineText : maybe [] cursorToLines (skipNewline eol)
+          rest = fromMaybe eol (skipNewline eol)
+       in (curPos rest, lineText) : cursorToLines rest
 
 -- | Lightweight scan that only tracks block comment depth changes.
 -- Does not build 'LineSpan' segments or track string/char literals.
