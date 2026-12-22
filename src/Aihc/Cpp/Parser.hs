@@ -21,7 +21,6 @@ module Aihc.Cpp.Parser
     parseDefineParams,
     isIdentStart,
     isIdentChar,
-    isOpChar,
     isSpaceChar,
     strip,
     stripStart,
@@ -188,17 +187,3 @@ isIdentChar c = c == '_' || isAsciiAlpha c || isDigit c || c >= '\x80'
 
 isAsciiAlpha :: Char -> Bool
 isAsciiAlpha c = isAsciiLower c || isAsciiUpper c
-
-isOpChar :: Char -> Bool
-isOpChar c =
-  c == '+'
-    || c == '-'
-    || c == '*'
-    || c == '/'
-    || c == '%'
-    || c == '&'
-    || c == '|'
-    || c == '!'
-    || c == '='
-    || c == '<'
-    || c == '>'

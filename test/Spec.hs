@@ -21,7 +21,7 @@ main = do
     ( testGroup
         "cpp-oracle"
         ( checks
-            <> [linePragmaTest, dateTimeTest, functionMacroArgumentTest, functionMacroUnclosedCallTest, emptyParameterListTests, definedConditionSpacingTest, stringContinuationTests, tokenPastingTests, ccallLineCommentTest]
+            <> [linePragmaTest, dateTimeTest, functionMacroArgumentTest, functionMacroUnclosedCallTest, emptyParameterListTests, definedConditionSpacingTest, conditionExpressionTests, stringContinuationTests, tokenPastingTests, ccallLineCommentTest]
             <> [pragmaOnceTest, macroRescanTests, pragmaInsideBlockCommentTests, encodingTests]
             <> [lineSpanTests]
             <> [QC.testProperty "dummy quickcheck property" prop_dummy]
@@ -304,6 +304,34 @@ definedConditionSpacingTest =
           then pure ()
           else assertFailure ("expected ok branch to be active, output was: " <> show (resultOutput result))
       _ -> assertFailure "expected Done"
+
+-- | Operators, numbers and comments in conditions. GNU @cpp -traditional@ gives
+-- each expected value.
+conditionExpressionTests :: TestTree
+conditionExpressionTests =
+  testGroup
+    "#if expressions"
+    [ selects False "1&&!defined(FOO)",
+      selects True "FOO==-1+2&&!0",
+      selects False "(FOO >= 1L) && defined(NOPE)",
+      selects True "0xFFul == 255 && 0x0A00",
+      selects True "017 == 15",
+      selects True "-7 / 2 == -3 && -7 % 2 == -1",
+      selects False "6 & 1",
+      selects True "(1 << 3 | 1) == 9 && (~0 & 6) == 6 && (5 ^ 1) == 4",
+      selects True "-8 >> 1 == -4",
+      selects False "1 ? 0 : 1",
+      selects True "1 ? 2 : 0 ? 0 : 0",
+      selects True "3 - +1 == 2",
+      selects False "FOOdefined",
+      selects True "FOO /* note */",
+      selects False "FOO /* don't */ && defined(NOPE)"
+    ]
+  where
+    selects expected expression =
+      testCase (C.unpack expression) $
+        preprocessTo defaultConfig ("#define FOO 1\n#if " <> expression <> "\nyes\n#else\nno\n#endif\n")
+          @?= ("#line 1 \"<input>\"\n\n\n" <> (if expected then "yes\n\n\n\n" else "\n\nno\n\n"))
 
 stringContinuationTests :: TestTree
 stringContinuationTests =
