@@ -12,6 +12,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   lines, or quadratic time on one line. A file with 3000 lines of `F(` took
   19 seconds and now takes a few milliseconds.
 
+### Fixed
+
+- `#if` and `#elif` expressions that silently selected the wrong branch now
+  agree with GNU `cpp`:
+  - Operators without a space between them are separate operators. Previously
+    `#if 1&&!defined(X)` ignored everything after the `1`.
+  - A number can be hexadecimal or octal, and can have a suffix such as `L`.
+  - The operators `&`, `|`, `^`, `~`, `<<`, `>>`, `?:` and unary `+` work.
+  - `/` and `%` round toward zero.
+  - `defined` inside a longer name has no meaning.
+  - A `/* ... */` comment no longer hides the rest of the expression.
+
 ## [2.0.0.4] - 2026-12-20
 
 ### Fixed

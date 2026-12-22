@@ -1,0 +1,78 @@
+# Tokens of the C preprocessor and of the Haskell lexemes that change how the
+# preprocessor reads a line.
+
+# Directives
+"#define "
+"#undef "
+"#include \""
+"#include <"
+"#if "
+"#ifdef "
+"#ifndef "
+"#elif "
+"#elseif "
+"#else\x0a"
+"#endif\x0a"
+"#line "
+"#warning "
+"#error "
+"#pragma once\x0a"
+
+# Complete lines that do useful work
+"#define A B\x0a"
+"#define B A A\x0a"
+"#define F(x) x\x0a"
+"#define F(x,y) x##y #x\x0a"
+"#define G(x) F(x)\x0a"
+"#define E() 1\x0a"
+"#if 0\x0a"
+"#if 1\x0a"
+
+# Names and calls
+"A"
+"B"
+"F("
+"G("
+"E()"
+"__LINE__"
+"__FILE__"
+"__DATE__"
+"defined("
+"defined "
+"MIN_VERSION_base("
+
+# Operators of a replacement list
+"##"
+"#x"
+"/**/"
+
+# Comments
+"/*"
+"*/"
+"{-"
+"-}"
+"{-#"
+"#-}"
+"--"
+"//"
+
+# Literals and continuations
+"\""
+"'"
+"\\\""
+"\\\x0a"
+"\\\\\x0a"
+"\\ \x0a \\"
+"\x0a"
+"\x0d\x0a"
+"\x09"
+"\xa0"
+"\xc3\xa9"
+
+# Punctuation of a call
+"("
+")"
+","
+
+# fuzz-scale repeats the text between two of these bytes
+"\x00"

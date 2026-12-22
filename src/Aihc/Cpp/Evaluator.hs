@@ -6,33 +6,19 @@ module Aihc.Cpp.Evaluator
     expandMacrosMultiline,
     substituteParams,
     evalCondition,
-    evalNumeric,
-    Token (..),
-    tokenize,
-    parseExpr,
-    parseOr,
-    parseAnd,
-    parseEq,
-    parseRel,
-    parseAdd,
-    parseMul,
-    parseUnary,
-    parseAtom,
-    replaceDefined,
-    replaceRemainingWithZero,
   )
 where
 
-import Aihc.Cpp.Parser (isIdentChar, isIdentStart, isOpChar, isSpaceChar)
+import Aihc.Cpp.Parser (isIdentChar, isIdentStart, isSpaceChar)
 import Aihc.Cpp.Types (EngineState (..), MacroDef (..), OpenCalls, bloomMember)
-import Data.Bits ((.&.))
+import Data.Bits (complement, shift, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as BSB
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.ByteString.Unsafe as BSU
-import Data.Char (isDigit)
+import Data.Char (digitToInt, isDigit, isHexDigit, isOctDigit)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Set (Set)
@@ -736,17 +722,30 @@ substituteMacroArgs subs = renderPieces . collapseTokenPastes . collapseStringiz
     escapeStringChar '\\' = "\\\\"
     escapeStringChar c = C.singleton c
 
+-- | The value of an @#if@ or @#elif@ expression.
+--
+-- Comments go first, as in C, so that a quote or a name inside one cannot
+-- change the rest of the expression.
 evalCondition :: EngineState -> ByteString -> Bool
 evalCondition st expr = eval expr /= 0
   where
-    macros = stMacros st
-    eval = evalNumeric . replaceRemainingWithZero . expandMacros st . replaceDefined macros
+    eval = evalNumeric . expandMacros st . replaceDefined (stMacros st) . stripCComments
 
 evalNumeric :: ByteString -> Integer
-evalNumeric input =
-  let tokens = tokenize input
-   in case parseExpr tokens of
-        (val, _) -> val
+evalNumeric = fst . parseExpr . tokenize
+
+-- | Replace each @/* ... */@ with a space. A comment that does not close
+-- hides the rest of the text.
+stripCComments :: ByteString -> ByteString
+stripCComments = C.concat . go
+  where
+    go txt =
+      case BS.breakSubstring "/*" txt of
+        (before, comment)
+          | C.null comment -> [before]
+          | otherwise ->
+              let (_, end) = BS.breakSubstring "*/" (C.drop 2 comment)
+               in before : " " : go (C.drop 2 end)
 
 data Token = TOp ByteString | TNum Integer | TIdent ByteString | TOpenParen | TCloseParen deriving (Show)
 
@@ -758,10 +757,8 @@ tokenize input =
       | isSpaceChar c ->
           tokenize (C.dropWhile isSpaceChar rest)
       | isDigit c ->
-          let (num, remaining) = C.span isDigit input
-           in case C.readInteger num of
-                Just (value, _) -> TNum value : tokenize remaining
-                Nothing -> tokenize remaining
+          let (num, remaining) = C.span isIdentChar input
+           in TNum (numberValue num) : tokenize remaining
       | isIdentStart c ->
           let (ident, remaining) = C.span isIdentChar input
            in TIdent ident : tokenize remaining
@@ -769,16 +766,47 @@ tokenize input =
           TOpenParen : tokenize rest
       | c == ')' ->
           TCloseParen : tokenize rest
+      | op : _ <- filter (`C.isPrefixOf` input) operators ->
+          TOp op : tokenize (C.drop (C.length op) input)
       | otherwise ->
-          let (op, remaining) = C.span isOpChar input
-           in if C.null op
-                then tokenize rest
-                else TOp op : tokenize remaining
+          tokenize rest
 
-parseExpr :: [Token] -> (Integer, [Token])
-parseExpr = parseOr
+-- | The operators, with the longest first, because C always reads the longest
+-- one: @&&!@ is @&&@ and then @!@.
+--
+-- No expression accepts @--@, @++@ or @//@. They are here because reading
+-- @--@ as two minus signs would make a Haskell comment part of the value.
+operators :: [ByteString]
+operators =
+  ["||", "&&", "==", "!=", "<=", ">=", "<<", ">>", "--", "++", "//"]
+    <> ["|", "&", "^", "!", "~", "<", ">", "+", "-", "*", "/", "%", "?", ":", "="]
 
-binary :: ([Token] -> (Integer, [Token])) -> [ByteString] -> [Token] -> (Integer, [Token])
+-- | The value of a decimal, octal or hexadecimal number. The text can end in
+-- a suffix such as @L@ or @UL@, which does not change the value.
+numberValue :: ByteString -> Integer
+numberValue txt
+  | Just ('0', rest) <- C.uncons txt,
+    Just (x, digits) <- C.uncons rest,
+    x == 'x' || x == 'X' =
+      inBase 16 (C.takeWhile isHexDigit digits)
+  | "0" `C.isPrefixOf` digits10, C.all isOctDigit digits10 = inBase 8 digits10
+  | otherwise = maybe 0 fst (C.readInteger digits10)
+  where
+    digits10 = C.takeWhile isDigit txt
+    inBase base = C.foldl' (\acc d -> acc * base + toInteger (digitToInt d)) 0
+
+type Parser = [Token] -> (Integer, [Token])
+
+parseExpr :: Parser
+parseExpr ts =
+  case parseOr ts of
+    (cond, TOp "?" : ts1)
+      | (yes, TOp ":" : ts2) <- parseExpr ts1 ->
+          let (no, ts3) = parseExpr ts2
+           in (if cond /= 0 then yes else no, ts3)
+    result -> result
+
+binary :: Parser -> [ByteString] -> Parser
 binary next ops ts =
   let (v1, ts1) = next ts
    in go v1 ts1
@@ -791,33 +819,55 @@ binary next ops ts =
 
     apply "||" a b = if a /= 0 || b /= 0 then 1 else 0
     apply "&&" a b = if a /= 0 && b /= 0 then 1 else 0
+    apply "|" a b = a .|. b
+    apply "^" a b = a `xor` b
+    apply "&" a b = a .&. b
     apply "==" a b = if a == b then 1 else 0
     apply "!=" a b = if a /= b then 1 else 0
     apply "<" a b = if a < b then 1 else 0
     apply ">" a b = if a > b then 1 else 0
     apply "<=" a b = if a <= b then 1 else 0
     apply ">=" a b = if a >= b then 1 else 0
+    apply "<<" a b = shiftBy a b
+    apply ">>" a b = shiftBy a (negate b)
     apply "+" a b = a + b
     apply "-" a b = a - b
     apply "*" a b = a * b
-    apply "/" a b = if b == 0 then 0 else a `div` b
-    apply "%" a b = if b == 0 then 0 else a `mod` b
+    -- C rounds toward zero.
+    apply "/" a b = if b == 0 then 0 else a `quot` b
+    apply "%" a b = if b == 0 then 0 else a `rem` b
     apply _ a _ = a
 
-parseOr, parseAnd, parseEq, parseRel, parseAdd, parseMul :: [Token] -> (Integer, [Token])
+-- | Shift left, or right when the distance is negative. The type of a C
+-- expression has 64 bits, so a longer shift leaves nothing. The limit also
+-- stops a short expression from making a number that fills the memory.
+shiftBy :: Integer -> Integer -> Integer
+shiftBy value distance
+  | distance >= 64 = 0
+  | distance <= -64 = if value < 0 then -1 else 0
+  | otherwise = value `shift` fromInteger distance
+
+parseOr, parseAnd, parseBitOr, parseBitXor, parseBitAnd, parseEq, parseRel, parseShift, parseAdd, parseMul :: Parser
 parseOr = binary parseAnd ["||"]
-parseAnd = binary parseEq ["&&"]
+parseAnd = binary parseBitOr ["&&"]
+parseBitOr = binary parseBitXor ["|"]
+parseBitXor = binary parseBitAnd ["^"]
+parseBitAnd = binary parseEq ["&"]
 parseEq = binary parseRel ["==", "!="]
-parseRel = binary parseAdd ["<", ">", "<=", ">="]
+parseRel = binary parseShift ["<", ">", "<=", ">="]
+parseShift = binary parseAdd ["<<", ">>"]
 parseAdd = binary parseMul ["+", "-"]
 parseMul = binary parseUnary ["*", "/", "%"]
 
-parseUnary :: [Token] -> (Integer, [Token])
+parseUnary :: Parser
 parseUnary (TOp "!" : ts) = let (v, ts') = parseUnary ts in (if v == 0 then 1 else 0, ts')
 parseUnary (TOp "-" : ts) = let (v, ts') = parseUnary ts in (-v, ts')
+parseUnary (TOp "+" : ts) = parseUnary ts
+parseUnary (TOp "~" : ts) = let (v, ts') = parseUnary ts in (complement v, ts')
 parseUnary ts = parseAtom ts
 
-parseAtom :: [Token] -> (Integer, [Token])
+-- | A name that is still here after macro expansion is 0.
+parseAtom :: Parser
 parseAtom (TNum n : ts) = (n, ts)
 parseAtom (TIdent _ : ts) = (0, ts)
 parseAtom (TOpenParen : ts) =
@@ -827,17 +877,23 @@ parseAtom (TOpenParen : ts) =
         _ -> (v, ts1)
 parseAtom ts = (0, ts)
 
+-- | Replace each @defined NAME@ and @defined(NAME)@ with 1 or 0. Names are
+-- read whole, so @defined@ inside a longer name has no meaning.
 replaceDefined :: Map ByteString MacroDef -> ByteString -> ByteString
-replaceDefined macros = go
+replaceDefined macros = C.concat . go
   where
     go txt =
       case C.uncons txt of
-        Nothing -> ""
-        Just (c, rest)
-          | "defined" `C.isPrefixOf` txt && not (nextCharIsIdent (C.drop 7 txt)) ->
-              expandDefined (C.dropWhile isSpaceChar (C.drop 7 txt))
+        Nothing -> []
+        Just (c, _)
+          | isIdentChar c ->
+              let (word, rest) = C.span isIdentChar txt
+               in if word == "defined"
+                    then expandDefined (C.dropWhile isSpaceChar rest)
+                    else word : go rest
           | otherwise ->
-              C.cons c (go rest)
+              let (other, rest) = C.break isIdentChar txt
+               in other : go rest
 
     expandDefined rest =
       case C.uncons rest of
@@ -847,35 +903,15 @@ replaceDefined macros = go
               restAfterName = C.dropWhile isSpaceChar restAfterName0
            in case C.uncons restAfterName of
                 Just (')', restAfterClose) ->
-                  boolLiteral (M.member name macros) <> go restAfterClose
+                  boolLiteral (M.member name macros) : go restAfterClose
                 _ ->
-                  boolLiteral False <> go restAfterName
+                  boolLiteral False : go restAfterName
         _ ->
           let (name, restAfterName) = C.span isIdentChar rest
-           in if C.null name
-                then boolLiteral False <> go rest
-                else boolLiteral (M.member name macros) <> go restAfterName
+           in boolLiteral (M.member name macros) : go restAfterName
 
     boolLiteral True = " 1 "
     boolLiteral False = " 0 "
-
-    nextCharIsIdent remaining =
-      case C.uncons remaining of
-        Just (c, _) -> isIdentChar c
-        Nothing -> False
-
-replaceRemainingWithZero :: ByteString -> ByteString
-replaceRemainingWithZero = go
-  where
-    go txt =
-      case C.uncons txt of
-        Nothing -> ""
-        Just (c, rest)
-          | isIdentStart c ->
-              let (_, remaining) = C.span isIdentChar txt
-               in " 0 " <> go remaining
-          | otherwise ->
-              C.cons c (go rest)
 
 builderToBytes :: BSB.Builder -> ByteString
 builderToBytes = BSL.toStrict . BSB.toLazyByteString
