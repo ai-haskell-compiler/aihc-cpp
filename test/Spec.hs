@@ -21,7 +21,7 @@ main = do
     ( testGroup
         "cpp-oracle"
         ( checks
-            <> [linePragmaTest, dateTimeTest, functionMacroArgumentTest, functionMacroUnclosedCallTest, definedConditionSpacingTest, conditionExpressionTests, stringContinuationTests, tokenPastingTests, ccallLineCommentTest, outputLineTests]
+            <> [linePragmaTest, dateTimeTest, functionMacroArgumentTest, functionMacroUnclosedCallTest, emptyParameterListTests, definedConditionSpacingTest, conditionExpressionTests, stringContinuationTests, tokenPastingTests, ccallLineCommentTest, outputLineTests]
             <> [pragmaOnceTest, macroRescanTests, pragmaInsideBlockCommentTests, encodingTests]
             <> [lineSpanTests]
             <> [QC.testProperty "dummy quickcheck property" prop_dummy]
@@ -277,6 +277,23 @@ functionMacroUnclosedCallTest =
       Done result ->
         resultOutput result @?= "#line 1 \"<input>\"\n\nID(\n"
       _ -> assertFailure "expected Done"
+
+emptyParameterListTests :: TestTree
+emptyParameterListTests =
+  testGroup
+    "macro with an empty parameter list"
+    [ expands "a call without arguments expands" "[E()] [E ()] [E( )]\n" "[1] [1] [1]\n",
+      expands "a call in an argument expands" "F(E())\n" "<1>\n",
+      expands "a call in a condition expands" "#if E() == 1\nyes\n#endif\n" "\nyes\n\n",
+      expands "a name without a call stays" "E;\n" "E;\n",
+      expands "a call with an argument stays" "E(x) E(,)\n" "E(x) E(,)\n",
+      expands "one parameter still accepts an empty argument" "F()\n" "<>\n"
+    ]
+  where
+    expands name body expected =
+      testCase name $
+        preprocessTo defaultConfig ("#define E() 1\n#define F(a) <a>\n" <> body)
+          @?= ("#line 1 \"<input>\"\n\n\n" <> expected)
 
 definedConditionSpacingTest :: TestTree
 definedConditionSpacingTest =
