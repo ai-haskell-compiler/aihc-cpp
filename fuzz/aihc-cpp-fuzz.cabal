@@ -1,0 +1,41 @@
+cabal-version: 3.8
+name: aihc-cpp-fuzz
+version: 0
+build-type: Simple
+license: Unlicense
+synopsis: Fuzz targets for aihc-cpp
+description:
+  Targets for @aihc fuzz@. This package is not released. See fuzz/README.md.
+
+common shared
+  build-depends:
+    aihc-cpp,
+    base >=4.16 && <5,
+    bytestring >=0.11 && <0.13,
+
+  ghc-options: -Wall
+  default-language: Haskell2010
+
+executable fuzz-preprocess
+  import: shared
+  hs-source-dirs: preprocess
+  main-is: Main.hs
+  build-depends:
+    deepseq >=1.4 && <1.6
+
+executable fuzz-condition
+  import: shared
+  hs-source-dirs: condition
+  main-is: Main.hs
+
+executable fuzz-lines
+  import: shared
+  hs-source-dirs: lines
+  main-is: Main.hs
+
+executable fuzz-scale
+  import: shared
+  hs-source-dirs: scale
+  main-is: Main.hs
+  build-depends:
+    deepseq >=1.4 && <1.6
