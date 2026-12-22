@@ -21,7 +21,7 @@ main = do
     ( testGroup
         "cpp-oracle"
         ( checks
-            <> [linePragmaTest, dateTimeTest, functionMacroArgumentTest, functionMacroUnclosedCallTest, definedConditionSpacingTest, conditionExpressionTests, stringContinuationTests, tokenPastingTests, ccallLineCommentTest]
+            <> [linePragmaTest, dateTimeTest, functionMacroArgumentTest, functionMacroUnclosedCallTest, definedConditionSpacingTest, conditionExpressionTests, stringContinuationTests, tokenPastingTests, ccallLineCommentTest, outputLineTests]
             <> [pragmaOnceTest, macroRescanTests, pragmaInsideBlockCommentTests, encodingTests]
             <> [lineSpanTests]
             <> [QC.testProperty "dummy quickcheck property" prop_dummy]
@@ -323,7 +323,7 @@ stringContinuationTests =
     [ testCase "ordinary string accepts GCC double-backslash continuation" $
         assertPreprocessOutput
           gccStringContinuationInput
-          (C.unlines ["#line 1 \"<input>\"", "x = \"a\\       \\b\""]),
+          (C.unlines ["#line 1 \"<input>\"", "x = \"a\\       \\b\"", ""]),
       testCase "ordinary string preserves GHC single-backslash gap" $
         assertPreprocessOutput
           ghcStringGapInput
@@ -331,11 +331,11 @@ stringContinuationTests =
       testCase "ordinary string splices single backslash with no gap close" $
         assertPreprocessOutput
           singleBackslashSpliceInput
-          (C.unlines ["#line 1 \"<input>\"", "x = \"a       b\""]),
+          (C.unlines ["#line 1 \"<input>\"", "x = \"a       b\"", ""]),
       testCase "function macro argument accepts GCC double-backslash continuation" $
         assertPreprocessOutput
           gccStringContinuationMacroInput
-          (C.unlines ["#line 1 \"<input>\"", "", "x = \"a\\       \\b\""]),
+          (C.unlines ["#line 1 \"<input>\"", "", "x = \"a\\       \\b\"", ""]),
       testCase "function macro argument preserves GHC single-backslash gap" $
         assertPreprocessOutput
           ghcStringGapMacroInput
@@ -343,12 +343,42 @@ stringContinuationTests =
       testCase "GCC continuation tracks string gaps across concatenation" $
         assertPreprocessOutput
           gccStringContinuationConcatInput
-          (C.unlines ["#line 1 \"<input>\"", "x = \"a\\       \\\" <> y <> \"\\n\\       \\b\""]),
+          (C.unlines ["#line 1 \"<input>\"", "x = \"a\\       \\\" <> y <> \"\\n\\       \\b\"", "", ""]),
       testCase "double backslash outside strings is not line-spliced" $
         assertPreprocessOutput
           nonStringDoubleBackslashInput
           (C.unlines ["#line 1 \"<input>\"", "", "x = foo \\\\", "       bar"])
     ]
+
+-- | GHC takes source positions from the output lines, so each line that follows
+-- one of these must keep its number. GNU @cpp -traditional@ gives the same
+-- numbers.
+outputLineTests :: TestTree
+outputLineTests =
+  testGroup
+    "output lines stay in step with the source"
+    [ keeps "a call that drops an argument over many lines" "#define K(a) 1\nx = K(a\nb\nc) + 2\nend\n" "\nx = 1 + 2\n\n\nend\n",
+      keeps "a call that keeps an argument over many lines" "#define K(a) <a>\nK(a\nb)\nend\n" "\n<a\nb>\nend\n",
+      keeps "an argument list that starts on the next line" "#define K(a) <a>\nK\n(1)\nend\n" "\n<1>\n\nend\n",
+      keeps "a call that repeats an argument over many lines" "#define D(a) a a\nD(a\nb)\nend\n" "\na\nb a\nb\n#line 4 \"<input>\"\nend\n",
+      keeps "a call with a comma in a string" "#define K(s) {- -}\nf =\n  K(\"a\" ++\n    \", b\" ++\n    \"c\")\n  case\n" "\nf =\n  {- -}\n\n\n  case\n",
+      keeps "a spliced string" "s = \"a\\\n  b\"\nend\n" "s = \"a  b\"\n\nend\n",
+      keeps "a spliced string inside a call over many lines" "#define K(a) 1\nK(\"a\\\n  b\" ++\n  c)\nend\n" "\n1\n\n\nend\n",
+      keeps "an unmatched #endif" "a\n#endif\nend\n" "a\n\nend\n",
+      keeps "an unmatched #else" "a\n#else\nb\n#define X\n#endif\nend\n" "a\n\n\n\n\nend\n",
+      testCase "a missing include" $
+        case preprocess defaultConfig "a\n#include \"no.h\"\nend\n" of
+          NeedInclude _ k
+            | Done result <- k Nothing -> resultOutput result @?= "#line 1 \"<input>\"\na\n\nend\n"
+          _ -> assertFailure "expected one include request",
+      testCase "a repeated argument after #line keeps the file name" $
+        assertPreprocessOutput
+          "#define D(a) a a\n#line 9 \"b.hs\"\nD(a\nb)\nend\n"
+          "#line 1 \"<input>\"\n\n#line 9 \"b.hs\"\na\nb a\nb\n#line 11 \"b.hs\"\nend\n"
+    ]
+  where
+    keeps name input expected =
+      testCase name (assertPreprocessOutput input ("#line 1 \"<input>\"\n" <> expected))
 
 assertPreprocessOutput :: BS.ByteString -> BS.ByteString -> Assertion
 assertPreprocessOutput input expected =

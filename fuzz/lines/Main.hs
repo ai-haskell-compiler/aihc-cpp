@@ -19,8 +19,8 @@ main = do
   when (hasPlainLineNumbers source && drifts source) $
     errorWithoutStackTrace ("line drift: " <> culprit source)
 
--- | Without these directives, the output is one @#line@ line and then one line
--- for each line of the source.
+-- | Without these directives, the last line of the output has the number of the
+-- last line of the source.
 hasPlainLineNumbers :: ByteString -> Bool
 hasPlainLineNumbers = not . any (changesLines . directiveName) . C.lines
   where
@@ -36,10 +36,19 @@ directiveName line =
   where
     isBlank c = c `elem` (" \t\r\f\v" :: String)
 
+-- | Tell if the line after the output has a different number from the line
+-- after the source. The output starts with a @#line@, and has another one after
+-- a macro call that makes too many lines.
 drifts :: ByteString -> Bool
 drifts source =
-  C.count '\n' (output (preprocess defaultConfig source)) /= length (C.lines source) + 1
+  foldl next 1 (C.lines (output (preprocess defaultConfig source))) /= length (C.lines source) + 1
   where
+    next :: Int -> ByteString -> Int
+    next number line =
+      case C.stripPrefix "#line " line >>= C.readInt of
+        Just (given, _) -> given
+        Nothing -> number + 1
+
     output (Done result) = resultOutput result
     output (NeedInclude _ continue) = output (continue Nothing)
 

@@ -17,6 +17,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `/` and `%` round toward zero.
   - `defined` inside a longer name has no meaning.
   - A `/* ... */` comment no longer hides the rest of the expression.
+- The output lines stay in step with the source, so GHC reports the correct
+  line after each of these: a spliced string, a macro call over many lines, a
+  missing `#include`, and an unmatched `#else` or `#endif`. Blank lines make up
+  for the lines that are missing, as in GNU `cpp`. If a macro repeats an argument
+  that spans lines, a `#line` follows the call.
 
 ## [2.0.0.4] - 2026-12-20
 

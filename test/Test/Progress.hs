@@ -94,7 +94,11 @@ data LocatedLine = LocatedLine
 
 compareLocatedOutput :: Text -> Text -> Maybe String
 compareLocatedOutput oursOut oracleOut =
-  firstDifference (toLocatedLines oursOut) (toLocatedLines oracleOut)
+  firstDifference (located oursOut) (located oracleOut)
+  where
+    -- Blank lines at the end move nothing. Only our output has them after a
+    -- call that spans the last lines of the file.
+    located = dropWhileEnd (T.null . T.strip . locatedText) . toLocatedLines
 
 firstDifference :: [LocatedLine] -> [LocatedLine] -> Maybe String
 firstDifference = go (1 :: Int)

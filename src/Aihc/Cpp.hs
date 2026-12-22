@@ -160,6 +160,7 @@ import System.FilePath (takeDirectory, (</>))
 --   mapM_ print (resultDiagnostics r)
 -- :}
 -- #line 1 "<input>"
+-- <BLANKLINE>
 -- Diagnostic {diagSeverity = Error, diagMessage = "missing include: missing.h", diagFile = "<input>", diagLine = 1}
 --
 -- === Diagnostics
@@ -515,13 +516,13 @@ processFile filePath cursor trailingNl stack !lineNo st k =
                                     extraConsumed
                                 nextLineNo' = nextLineNo + totalExtraSpan
                                 st' =
-                                  (emitLine expanded st)
+                                  (emitLogicalLine (lineSpan + totalExtraSpan) nextLineNo' expanded st)
                                     { stCurrentLine = nextLineNo',
                                       stHsBlockCommentDepth = finalHs,
                                       stCBlockCommentDepth = finalC
                                     }
                              in processFile filePath remainingCursor hasTrailingNl stack nextLineNo' st' k
-                          else continue (emitLine expanded st)
+                          else continue (emitLogicalLine lineSpan nextLineNo expanded st)
                   Just directive ->
                     handleDirective ctx st directive
 
@@ -554,7 +555,7 @@ recoverDanglingElse :: LineContext -> Maybe Directive -> EngineState -> Step
 recoverDanglingElse ctx parsedDirective st =
   case parsedDirective of
     Just DirEndIf ->
-      lcContinue
+      continueBlank
         ctx
         ( addDiag
             Warning
@@ -563,10 +564,8 @@ recoverDanglingElse ctx parsedDirective st =
             (lcLineNo ctx)
             (st {stSkippingDanglingElse = False})
         )
-    Just _ ->
-      lcContinue ctx st
-    Nothing ->
-      lcContinue ctx (emitDirectiveBlank ctx st)
+    _ ->
+      continueBlank ctx st
 
 handleDirective :: LineContext -> EngineState -> Directive -> Step
 handleDirective ctx st directive =
@@ -592,7 +591,7 @@ handleDirective ctx st directive =
     DirEndIf ->
       case lcStack ctx of
         [] ->
-          lcContinue
+          continueBlank
             ctx
             (addDiag Warning "unmatched #endif" (lcFilePath ctx) (lcLineNo ctx) st)
         _ : rest ->
@@ -672,7 +671,7 @@ handleElseDirective :: LineContext -> EngineState -> Step
 handleElseDirective ctx st =
   case lcStack ctx of
     [] ->
-      lcContinue ctx (st {stSkippingDanglingElse = True})
+      continueBlank ctx (st {stSkippingDanglingElse = True})
     f : rest ->
       if frameInElse f
         then
@@ -708,7 +707,7 @@ handleIncludeDirective ctx st kind includeTarget
         }
 
     nextStep Nothing =
-      lcContinue
+      continueBlank
         ctx
         (addDiag Error ("missing include: " <> messageText includeTarget) (lcFilePath ctx) (lcLineNo ctx) st)
     nextStep (Just includeBytes) =
@@ -760,6 +759,22 @@ emitLine line st =
         { stOutput = stOutput st <> sep <> BSB.byteString line,
           stOutputLineCount = stOutputLineCount st + 1
         }
+
+-- | Emit the text of @lineSpan@ source lines, and keep the output in step with
+-- the source. GHC takes the position of each later token from the number of
+-- output lines, and GNU @cpp@ keeps them in step in the same way.
+--
+-- The text can have too few lines: a spliced string is one line, and a macro
+-- can drop an argument that spans lines. Blank lines after the text make up
+-- for that. The text has too many lines if a macro repeats such an argument.
+-- Then a @#line@ gives the number of the next line.
+emitLogicalLine :: Int -> Int -> ByteString -> EngineState -> EngineState
+emitLogicalLine 1 _ text st = emitLine text st
+emitLogicalLine lineSpan nextLineNo text st
+  | missing >= 0 = emitBlankLines missing (emitLine text st)
+  | otherwise = emitLine (linePragma nextLineNo (stCurrentFile st)) (emitLine text st)
+  where
+    missing = lineSpan - 1 - C.count '\n' text
 
 emitBlankLines :: Int -> EngineState -> EngineState
 emitBlankLines n st
