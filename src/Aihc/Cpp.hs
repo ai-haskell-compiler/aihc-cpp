@@ -241,8 +241,7 @@ preprocess cfg input =
 --   * lineSpan is the number of physical lines consumed (>= 1)
 --   * restCursor is positioned after the line (past the newline)
 --
--- Backslash-continuation is only applied when the line starts with '#'
--- (after optional whitespace), matching CPP semantics.
+-- 'hasLineContinuation' tells if a line that is not a directive continues.
 -- For continuation lines, a new ByteString is allocated with the
 -- backslash-newline sequences removed.
 nextLine :: Cursor -> (ByteString, Int, Cursor)
@@ -258,8 +257,8 @@ nextLine cur =
           joinContinuationLines cur lineStart lineEnd rest
         else
           let lineText = sliceBytes lineStart lineEnd cur
-           in if hasStringContinuation emptyQuoteState lineText rest
-                then joinStringContinuationLines cur lineStart lineEnd rest
+           in if hasLineContinuation emptyQuoteState lineText rest
+                then joinTextContinuationLines cur lineStart lineEnd rest
                 else (lineText, 1, rest)
 
 -- | Check if the bytes from curPos to lineEnd start with '#' after
@@ -333,30 +332,65 @@ hasGccStringContinuation :: QuoteState -> ByteString -> Bool
 hasGccStringContinuation st lineText =
   "\\\\" `C.isSuffixOf` lineText && qsInString (scanQuoteState st lineText)
 
--- | Tell if a line continues on the next physical line inside a string.
+-- | Tell if a line that is not a directive continues on the next physical line.
 --
 -- The double-backslash spelling is 'hasGccStringContinuation'.  A line can
--- also end in one unpaired backslash inside a string.  If the next line
--- starts with a backslash after blanks, the pair is a Haskell string gap and
--- stays.  Otherwise the backslash is only the CPP continuation marker, so GCC
--- removes it with the newline.  For example, streamly-core writes
--- @\"an \\@ and continues the string on the next line with no gap close.
-hasStringContinuation :: QuoteState -> ByteString -> Cursor -> Bool
-hasStringContinuation st lineText next =
+-- also end in one unpaired backslash.  If the next text after white space is a
+-- backslash, the pair is a Haskell string gap and stays.  The first backslash
+-- of such a pair can be on a line that does not open the string, thus this
+-- test does not look at the quotes.  Otherwise the backslash is only the CPP
+-- continuation marker, so GCC removes it with the newline.  For example,
+-- streamly-core writes @\"an \\@ and continues the string on the next line with
+-- no gap close, and microformats2-parser writes a list of names as @a, b, \\@.
+--
+-- GCC also removes one of the backslashes of an operator such as @\\\\@ at the
+-- end of a code line.  That changes the operator, so the line stays.
+--
+-- In a Haskell line comment, the join would put the next line of code into the
+-- comment, as GCC does.  mime-mail has such a line: @go' 92 = go'' 92 -- \\@.
+-- Thus a line that ends in a line comment also stays.
+hasLineContinuation :: QuoteState -> ByteString -> Cursor -> Bool
+hasLineContinuation st lineText next =
   "\\" `C.isSuffixOf` lineText
     && ( hasGccStringContinuation st lineText
-           || ( let end = scanQuoteState st lineText
-                 in qsInString end
-                      && qsEscaped end
-                      && not (atEnd next)
-                      && peekByte (skipWhile isSpaceOrTab next) /= Just 0x5C -- '\'
+           || ( endsInUnpairedBackslash
+                  && not (atEnd next)
+                  && peekByte (skipWhile isWhiteSpace next) /= Just 0x5C -- '\'
+                  && not (endsInLineComment st lineText)
               )
        )
   where
-    isSpaceOrTab b = b == 0x20 || b == 0x09
+    endsInUnpairedBackslash
+      | qsInString end = qsEscaped end
+      | otherwise = odd (BS.length (C.takeWhileEnd (== '\\') lineText))
+    end = scanQuoteState st lineText
+    isWhiteSpace b = b == 0x20 || (b >= 0x09 && b <= 0x0D)
 
-joinStringContinuationLines :: Cursor -> Int -> Int -> Cursor -> (ByteString, Int, Cursor)
-joinStringContinuationLines origCur lineStart firstLineEnd firstRest =
+-- | Tell if a line ends in a Haskell line comment: two or more dashes that are
+-- not in a string and not a part of a longer operator.
+--
+-- A prime in a name, such as @go'@, is not a character literal here.  The
+-- scanner of the macro expansion does not know this difference.
+endsInLineComment :: QuoteState -> ByteString -> Bool
+endsInLineComment st lineText = go 0
+  where
+    go start =
+      case BS.breakSubstring "--" (BS.drop start lineText) of
+        (_, found) | BS.null found -> False
+        (before, found) ->
+          let dashes = start + BS.length before
+              after = C.dropWhile (== '-') found
+              end = BS.length lineText - BS.length after
+              prefix = BS.take dashes lineText
+              isComment =
+                not (maybe False (isSymbolChar . snd) (C.unsnoc prefix))
+                  && not (maybe False (isSymbolChar . fst) (C.uncons after))
+                  && not (qsInString (scanQuoteState st prefix))
+           in isComment || go end
+    isSymbolChar c = c `C.elem` "!#$%&*+./<=>?@\\^|~:"
+
+joinTextContinuationLines :: Cursor -> Int -> Int -> Cursor -> (ByteString, Int, Cursor)
+joinTextContinuationLines origCur lineStart firstLineEnd firstRest =
   let buf = curBuf origCur
       firstSegment = sliceBytes lineStart (firstLineEnd - 1) origCur
       firstBytes = BSB.byteString (sliceBS lineStart (firstLineEnd - 1) buf)
@@ -372,7 +406,7 @@ joinStringContinuationLines origCur lineStart firstLineEnd firstRest =
               segEnd = curPos eol
               rest' = fromMaybe eol (skipNewline eol)
               segmentText = sliceBytes segStart segEnd origCur
-           in if hasStringContinuation quoteState segmentText rest'
+           in if hasLineContinuation quoteState segmentText rest'
                 then
                   let segmentBytes = BSB.byteString (sliceBS segStart (segEnd - 1) (curBuf origCur))
                       scannedText = sliceBytes segStart (segEnd - 1) origCur

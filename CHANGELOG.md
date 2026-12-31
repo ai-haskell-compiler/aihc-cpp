@@ -14,6 +14,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A code line that ends in a backslash now continues on the next line, as in GNU
+  `cpp`. Previously the backslash stayed in the output. A Haskell string gap
+  and a line that ends in a `--` comment stay as they are.
 - A macro with an empty parameter list, such as `#define E() 1`, now expands.
   Previously `E()` stayed as it was.
 - `#if` and `#elif` expressions that silently selected the wrong branch now
