@@ -6,7 +6,7 @@ index-state = "2026-12-22T14:11:08Z"
 linux-x86_64 = [
   {name = "QuickCheck", version = "2.19.0.0", source = "hackage", revision = 0, flags = {old-random = false}, sha256 = "1eefbb5fcceb444ea146ba06407586a8679b76ff78a971cc2c888f79c28816ad", cabal-sha256 = "8f8602ba510e19558ca8eb7eabf5830981068504d93dbac4525ecb669f178407", depends = ["aihc-base", "aihc-prim", "aihc-template-haskell", "containers", "deepseq", "random", "splitmix", "transformers"]},
   {name = "aihc-base", version = "4.21.2.0", source = "core", depends = ["aihc-prim"]},
-  {name = "aihc-cpp", version = "2.0.0.4", source = "local", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "cpphs", "deepseq", "directory", "filepath", "tasty", "tasty-hunit", "tasty-quickcheck", "text"]},
+  {name = "aihc-cpp", version = "2.0.0.5", source = "local", depends = ["aihc-base", "aihc-prim", "bytestring", "containers", "cpphs", "deepseq", "directory", "filepath", "tasty", "tasty-hunit", "tasty-quickcheck", "text"]},
   {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
